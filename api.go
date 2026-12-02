@@ -20,6 +20,7 @@ const (
 	docFileName    = "文案.json"
 	tempDirName    = "_剪辑素材"
 	statusFileName = "_脚本状态.json"
+	createFileName = "_创建"          // 记录脚本创建日期，整目录改名时随之移动，文档/协作保存不会覆盖
 	maxUpload      = int64(4) << 30 // 4GB
 	maxDocBytes    = int64(8) << 20
 )
@@ -194,6 +195,25 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
+// scriptCreateDate 读取脚本创建日期：优先用 _创建 标记文件，缺失时回退到目录修改日期。
+func scriptCreateDate(dir string) string {
+	if b, err := os.ReadFile(filepath.Join(dir, createFileName)); err == nil {
+		d := strings.TrimSpace(string(b))
+		if len(d) >= 10 {
+			return d[:10]
+		}
+	}
+	if info, err := os.Stat(dir); err == nil {
+		return info.ModTime().Format("2006-01-02")
+	}
+	return ""
+}
+
+// writeCreateMark 在脚本目录写入创建日期标记，整目录改名时随目录一起移动。
+func writeCreateMark(dir string) {
+	_ = writeFileAtomic(filepath.Join(dir, createFileName), []byte(time.Now().Format("2006-01-02")))
+}
+
 func (a *App) handleTree(w http.ResponseWriter, r *http.Request) {
 	entries, err := os.ReadDir(a.dataDir)
 	if err != nil {
@@ -201,6 +221,7 @@ func (a *App) handleTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	products := make([]Product, 0, len(entries))
+	created := make(map[string]string)
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), "_") || strings.HasPrefix(entry.Name(), ".") {
 			continue
@@ -215,6 +236,9 @@ func (a *App) handleTree(w http.ResponseWriter, r *http.Request) {
 			for _, s := range scripts {
 				if s.IsDir() && !strings.HasPrefix(s.Name(), "_") && !strings.HasPrefix(s.Name(), ".") {
 					p.Scripts = append(p.Scripts, s.Name())
+					if d := scriptCreateDate(filepath.Join(a.dataDir, entry.Name(), s.Name())); d != "" {
+						created[entry.Name()+"/"+s.Name()] = d
+					}
 				}
 			}
 		}
@@ -222,7 +246,7 @@ func (a *App) handleTree(w http.ResponseWriter, r *http.Request) {
 		products = append(products, p)
 	}
 	sort.Slice(products, func(i, j int) bool { return products[i].Name < products[j].Name })
-	writeJSON(w, http.StatusOK, map[string]any{"products": products, "used": a.usedScripts()})
+	writeJSON(w, http.StatusOK, map[string]any{"products": products, "used": a.usedScripts(), "created": created})
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -302,7 +326,36 @@ func (a *App) handleCreateScript(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "写入文案.json 失败")
 		return
 	}
+	writeCreateMark(dir)
 	writeJSON(w, http.StatusOK, map[string]string{"product": product, "name": name})
+}
+
+// handleSetScriptDate 手动修改脚本的创建日期（拖动脚本到别的日期横栏时调用）。
+func (a *App) handleSetScriptDate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Product string `json:"product"`
+		Name    string `json:"name"`
+		Date    string `json:"date"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	dir, err := a.scriptDir(req.Product, req.Name, true)
+	if err != nil {
+		fail(w, http.StatusNotFound, err.Error())
+		return
+	}
+	d := strings.TrimSpace(req.Date)
+	if _, err := time.Parse("2006-01-02", d); err != nil {
+		fail(w, http.StatusBadRequest, "日期格式无效")
+		return
+	}
+	if err := writeFileAtomic(filepath.Join(dir, createFileName), []byte(d)); err != nil {
+		fail(w, http.StatusInternalServerError, "保存创建日期失败")
+		return
+	}
+	a.broadcastAll(map[string]any{"t": "tree"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "date": d})
 }
 
 func (a *App) handleGetDoc(w http.ResponseWriter, r *http.Request) {

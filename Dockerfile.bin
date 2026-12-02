@@ -1,0 +1,12 @@
+# 不联网构建：直接基于 NAS 本机已有的 script-manager:2.0（镜像里已含 ffmpeg / ffprobe / tzdata），
+# 只用预先交叉编译好的 linux-amd64 二进制覆盖 /app/script-manager。
+# 适用于飞牛默认镜像源 docker.fnnas.com 返回 401、无法拉取 golang / alpine 基础镜像时的兜底方案。
+#
+# 在 NAS 上构建（用旧版 builder，确保 FROM 用本地已有镜像、不访问外网镜像源）：
+#   cd /vol1/1000/docker/script-manager
+#   sudo env DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0 docker build -f Dockerfile.bin -t script-manager:2.0 .
+#   sudo docker compose up -d --force-recreate
+
+FROM script-manager:2.0
+COPY script-manager-linux-amd64 /app/script-manager
+RUN chmod 0755 /app/script-manager

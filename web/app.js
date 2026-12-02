@@ -1050,6 +1050,9 @@ function setMobileDetail(on) {
     openMobileMenu(false);
     const scroll = $('.table-scroll');
     if (scroll) scroll.scrollTop = 0;
+    // 镜头视图此前是 display:none，建表时文本框 scrollHeight=0 被收成一行；
+    // 这里显示出来后再按真实宽度重算一次高度，手机端才能完整展示。
+    requestAnimationFrame(() => $$('.cell-input').forEach(autoGrow));
   }
 }
 
@@ -1120,6 +1123,8 @@ function bindMobile() {
 
   const mq = window.matchMedia(`(max-width: ${MOBILE_MAX}px)`);
   const onMq = () => {
+    // 断点切换后重算文本高度：手机端铺满、桌面端恢复 320px 截断
+    requestAnimationFrame(() => $$('.cell-input').forEach(autoGrow));
     if (!mq.matches) {
       workspaceEl.classList.remove('detail');
       openMobileMenu(false);
@@ -1229,6 +1234,7 @@ async function init() {
   bindHistory();
   bindExport();
   bindOrphans();
+  bindPrompter();
   bindGlobal();
   bindPanel();
   bindSettings();
@@ -1252,6 +1258,7 @@ async function loadTree() {
   const data = await api('/api/tree');
   state.products = data.products || [];
   state.used = new Set(Array.isArray(data.used) ? data.used : []);
+  state.created = (data.created && typeof data.created === 'object') ? data.created : {};
   treeFetchedAt = Date.now();
 }
 
@@ -1769,6 +1776,7 @@ function syncShotRow(shot, fields) {
     if (!input || input === document.activeElement) return;
     if (input.value !== shot[field]) {
       input.value = shot[field];
+      input._pushed = shot[field];
       if (input.tagName === 'TEXTAREA') autoGrow(input);
     }
   });
@@ -1789,6 +1797,7 @@ function updateCells(prev, next) {
       if (!input || input === document.activeElement) return;
       if (input.value !== shot[field]) {
         input.value = shot[field];
+        input._pushed = shot[field];
         if (input.tagName === 'TEXTAREA') autoGrow(input);
       }
     });
@@ -1966,52 +1975,283 @@ function renderScriptList() {
     scriptList.appendChild(el('div', 'sidebar-empty', text));
     return;
   }
-  entries.forEach((entry) => {
-    const active = entry.product === state.product && entry.name === state.script;
-    const used = isUsed(entry.product, entry.name);
-    const row = el('div', 'script-row' + (active ? ' active' : '') + (used ? ' used' : ''));
-
-    const btn = el('button', 'script-item' + (active ? ' active' : ''));
-    btn.type = 'button';
-    btn.title = entry.product + ' / ' + entry.name + '\n双击名称可重命名';
-    if (used) btn.appendChild(el('span', 'used-dot', '✓'));
-    const nameEl = el('span', 'name', entry.name);
-    nameEl.title = '双击重命名';
-    nameEl.addEventListener('dblclick', (e) => {
-      e.stopPropagation();
-      startRename(row, entry, nameEl);
-    });
-    btn.appendChild(nameEl);
-    if (entry.product !== state.product) {
-      btn.appendChild(el('span', 'item-tag', entry.product));
+  // 按创建日期分组：新日期在上，无日期的归到「更早」放最后，组内保持原顺序
+  const createdKey = (e) => (state.created && state.created[e.product + '/' + e.name]) || '';
+  const order = entries.map((e, i) => ({ e, i, d: createdKey(e) }));
+  order.sort((a, b) => {
+    if (a.d !== b.d) {
+      if (!a.d) return 1;
+      if (!b.d) return -1;
+      return a.d < b.d ? 1 : -1;
     }
-    btn.addEventListener('click', () => {
-      setMobileDetail(true);
-      selectScriptOf(entry.product, entry.name);
-    });
-
-    const acts = el('div', 'script-actions');
-    const useBtn = el('button', 'item-act use' + (used ? ' on' : ''), used ? '取消' : '使用');
-    useBtn.type = 'button';
-    useBtn.title = used ? '标记为未使用' : '标记为使用';
-    useBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      toggleUsage(entry, !used);
-    });
-    const delBtn = el('button', 'item-act del', '删除');
-    delBtn.type = 'button';
-    delBtn.title = '删除这个脚本（需点两次确认）';
-    delBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      askDeleteScript(row, delBtn, entry);
-    });
-    acts.appendChild(useBtn);
-    acts.appendChild(delBtn);
-
-    row.appendChild(btn);
-    row.appendChild(acts);
-    scriptList.appendChild(row);
+    return a.i - b.i;
   });
+
+  const groups = [];
+  const byDate = new Map();
+  order.forEach(({ e, d }) => {
+    if (!byDate.has(d)) {
+      const g = { d, items: [] };
+      byDate.set(d, g);
+      groups.push(g);
+    }
+    byDate.get(d).items.push(e);
+  });
+  const collapsed = loadCollapsedDates();
+  // 搜索 / 按使用状态筛选时，分组会变碎，只展示分组、不提供折叠交互
+  const filtering = !!listUi.q.trim() || (listUi.usage && listUi.usage !== 'all');
+  if (!filtering && groups.length >= 2) {
+    const allCollapsed = groups.every((g) => collapsed.has(g.d));
+    const bar = el('div', 'date-toolbar');
+    const tb = el('button', 'date-toolbar-btn', allCollapsed ? '全部展开' : '全部折叠');
+    tb.type = 'button';
+    tb.title = allCollapsed ? '展开所有日期分组' : '折叠所有日期分组';
+    tb.addEventListener('click', () => setAllDatesCollapsed(!allCollapsed));
+    bar.appendChild(tb);
+    scriptList.appendChild(bar);
+  }
+  groups.forEach((g) => {
+    const block = el('div', 'date-block');
+    block.dataset.date = g.d || '';
+    const head = el('div', 'date-group');
+    if (!filtering) {
+      head.appendChild(el('span', 'date-caret', '▾'));
+      head.addEventListener('click', () => toggleDateCollapse(g.d, block));
+    } else {
+      head.classList.add('no-toggle');
+    }
+    head.appendChild(el('span', 'date-group-label', dateGroupLabel(g.d)));
+    if (g.d) head.appendChild(el('span', 'date-group-sub', g.d));
+    head.appendChild(el('span', 'date-count', '· ' + g.items.length));
+    const rowsBox = el('div', 'date-rows');
+    g.items.forEach((e) => rowsBox.appendChild(buildScriptRow(e)));
+    if (!filtering && collapsed.has(g.d)) block.classList.add('collapsed');
+    block.appendChild(head);
+    block.appendChild(rowsBox);
+    scriptList.appendChild(block);
+  });
+}
+
+/* 日期分组折叠状态（默认全部展开，折叠项存 localStorage） */
+const COLLAPSE_KEY = 'tpc_collapsed_dates_v1';
+function loadCollapsedDates() {
+  try {
+    const raw = localStorage.getItem(COLLAPSE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+function saveCollapsedDates(set) {
+  try {
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify(Array.from(set)));
+  } catch (e) {}
+}
+function toggleDateCollapse(d, block) {
+  const set = loadCollapsedDates();
+  if (set.has(d)) {
+    set.delete(d);
+    block.classList.remove('collapsed');
+  } else {
+    set.add(d);
+    block.classList.add('collapsed');
+  }
+  saveCollapsedDates(set);
+}
+function setAllDatesCollapsed(collapsed) {
+  const set = loadCollapsedDates();
+  $$('.date-block', scriptList).forEach((b) => {
+    const d = b.dataset.date || '';
+    if (collapsed) set.add(d);
+    else set.delete(d);
+  });
+  saveCollapsedDates(set);
+  renderScriptList();
+}
+
+/* 拖动脚本到别的日期横栏：改创建日期后刷新 */
+let suppressRowClick = false;
+function attachScriptDrag(row) {
+  const item = row.querySelector('.script-item');
+  if (!item) return;
+  item.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest('.script-actions')) return;
+    if (row.classList.contains('renaming')) return;
+    const pid = e.pointerId;
+    const isTouch = e.pointerType === 'touch';
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let lastX = sx, lastY = sy, started = false, timer = null, ghost = null, hl = null;
+
+    function start() {
+      started = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      try { item.setPointerCapture(pid); } catch (err) {}
+      item.classList.add('dragging-src');
+      ghost = makeDragGhost(row);
+      document.body.appendChild(ghost);
+      moveGhost(lastX, lastY);
+    }
+    function cleanup() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      item.removeEventListener('pointermove', onMove);
+      item.removeEventListener('pointerup', onUp);
+      item.removeEventListener('pointercancel', onCancel);
+      item.removeEventListener('touchmove', onTouchMove);
+      item.classList.remove('dragging-src');
+      if (ghost) { ghost.remove(); ghost = null; }
+      if (hl) { hl.classList.remove('drop-on'); hl = null; }
+    }
+    function moveGhost(x, y) {
+      if (ghost) { ghost.style.left = (x + 12) + 'px'; ghost.style.top = (y + 14) + 'px'; }
+    }
+    function blockAt(x, y) {
+      const node = document.elementFromPoint(x, y);
+      return node && node.closest ? node.closest('.date-block') : null;
+    }
+    function setHighlight(x, y) {
+      const b = blockAt(x, y);
+      if (b !== hl) {
+        if (hl) hl.classList.remove('drop-on');
+        hl = b;
+        if (hl) hl.classList.add('drop-on');
+      }
+    }
+    function onMove(ev) {
+      if (ev.pointerId !== pid) return;
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!started) {
+        const dist = Math.hypot(ev.clientX - sx, ev.clientY - sy);
+        if (isTouch) {
+          if (dist > 12) cleanup();
+        } else if (dist > 5) {
+          start();
+        }
+      }
+      if (started) {
+        ev.preventDefault();
+        moveGhost(lastX, lastY);
+        setHighlight(lastX, lastY);
+      }
+    }
+    function onTouchMove(ev) { if (started) ev.preventDefault(); }
+    function onUp(ev) {
+      if (ev.pointerId !== pid) return;
+      let target = null;
+      if (started) {
+        const b = blockAt(lastX, lastY);
+        if (b) target = b.dataset.date || '';
+      }
+      cleanup();
+      if (started) {
+        suppressRowClick = true;
+        setTimeout(() => { suppressRowClick = false; }, 0);
+        if (target) changeScriptDate(row, target);
+      }
+    }
+    function onCancel() { cleanup(); }
+
+    item.addEventListener('pointermove', onMove, { passive: false });
+    item.addEventListener('pointerup', onUp);
+    item.addEventListener('pointercancel', onCancel);
+    item.addEventListener('touchmove', onTouchMove, { passive: false });
+    if (isTouch) timer = setTimeout(() => { if (!started) start(); }, 230);
+  });
+}
+
+function makeDragGhost(row) {
+  const nameEl = row.querySelector('.name');
+  const g = el('div', 'drag-ghost', nameEl ? nameEl.textContent : '脚本');
+  return g;
+}
+
+async function changeScriptDate(row, targetDate) {
+  const product = row.dataset.product;
+  const name = row.dataset.name;
+  if (!product || !name || !targetDate) return;
+  const block = row.closest('.date-block');
+  const cur = block ? block.dataset.date || '' : '';
+  if (cur === targetDate) return;
+  try {
+    await api('/api/script/date', { method: 'POST', body: { product, name, date: targetDate } });
+    toast('已将「' + name + '」改到 ' + dateGroupLabel(targetDate));
+    await loadTree();
+    renderScriptList();
+  } catch (err) {
+    toast(err.message, 4200);
+  }
+}
+
+/* 日期横栏标题：今天 / 昨天 / M.DD（跨年带年份），无日期显示「更早」 */
+function dateGroupLabel(d) {
+  if (!d) return '更早';
+  const p = (n) => String(n).padStart(2, '0');
+  const localDate = (off) => {
+    const t = new Date();
+    t.setHours(12, 0, 0, 0);
+    t.setDate(t.getDate() + off);
+    return t.getFullYear() + '-' + p(t.getMonth() + 1) + '-' + p(t.getDate());
+  };
+  if (d === localDate(0)) return '今天';
+  if (d === localDate(-1)) return '昨天';
+  const [y, m, day] = d.split('-').map(Number);
+  if (!y) return '更早';
+  if (y === new Date().getFullYear()) return m + '.' + p(day);
+  return y + '.' + m + '.' + p(day);
+}
+
+function buildScriptRow(entry) {
+  const active = entry.product === state.product && entry.name === state.script;
+  const used = isUsed(entry.product, entry.name);
+  const row = el('div', 'script-row' + (active ? ' active' : '') + (used ? ' used' : ''));
+  row.dataset.product = entry.product;
+  row.dataset.name = entry.name;
+
+  const btn = el('button', 'script-item' + (active ? ' active' : ''));
+  btn.type = 'button';
+  btn.title = entry.product + ' / ' + entry.name + '\n双击名称可重命名';
+  if (used) btn.appendChild(el('span', 'used-dot', '✓'));
+  const nameEl = el('span', 'name', entry.name);
+  nameEl.title = '双击重命名';
+  nameEl.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    startRename(row, entry, nameEl);
+  });
+  btn.appendChild(nameEl);
+  if (entry.product !== state.product) {
+    btn.appendChild(el('span', 'item-tag', entry.product));
+  }
+  btn.addEventListener('click', () => {
+    if (suppressRowClick) return;
+    setMobileDetail(true);
+    selectScriptOf(entry.product, entry.name);
+  });
+
+  const acts = el('div', 'script-actions');
+  const useBtn = el('button', 'item-act use' + (used ? ' on' : ''), used ? '取消' : '使用');
+  useBtn.type = 'button';
+  useBtn.title = used ? '标记为未使用' : '标记为使用';
+  useBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleUsage(entry, !used);
+  });
+  const delBtn = el('button', 'item-act del', '删除');
+  delBtn.type = 'button';
+  delBtn.title = '删除这个脚本（需点两次确认）';
+  delBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    askDeleteScript(row, delBtn, entry);
+  });
+  acts.appendChild(useBtn);
+  acts.appendChild(delBtn);
+
+  row.appendChild(btn);
+  row.appendChild(acts);
+  attachScriptDrag(row);
+  return row;
 }
 
 /* ---- 双击重命名：回车保存、Esc 取消、空名不允许 ---- */
@@ -2643,6 +2883,7 @@ function refreshRowValues(row, shot) {
     if (!input || input === document.activeElement) return;
     if (input.value !== cur[field]) {
       input.value = cur[field];
+      input._pushed = cur[field];
       if (input.tagName === 'TEXTAREA') autoGrow(input);
     }
   });
@@ -2707,19 +2948,64 @@ function buildTextCell(shot, field, placeholder, extraCls) {
   ta.dataset.field = field;
   ta.placeholder = placeholder;
   ta.value = shot[field] || '';
+  ta._pushed = shot[field] || '';
   ta.addEventListener('input', () => {
-    editShot(shot, field, ta.value);
+    // 打字时只更新本地显示与高度；提交（同步 + 记历史）延后到停顿或失焦，
+    // 避免每敲一下就同步一次、把【历史】刷屏。
+    shot[field] = ta.value;
     autoGrow(ta);
+    scheduleTextCommit(shot, field, ta);
   });
+  ta.addEventListener('blur', () => flushTextCommit(shot, field, ta));
   cell.appendChild(ta);
   return cell;
 }
 
+/* 文案 / 口播 / 镜头内容：停顿一段时间或失焦后再统一提交一次，
+   一次连续编辑只记一条历史，而不是每敲一个字符记一条。 */
+const TEXT_COMMIT_MS = 900;
+const pendingText = new Map(); // shotId|field -> { timer, shot, field, ta }
+
+function scheduleTextCommit(shot, field, ta) {
+  const key = shot.id + '|' + field;
+  const prev = pendingText.get(key);
+  if (prev) clearTimeout(prev.timer);
+  const timer = setTimeout(() => {
+    pendingText.delete(key);
+    commitText(shot, field, ta);
+  }, TEXT_COMMIT_MS);
+  pendingText.set(key, { timer, shot, field, ta });
+}
+
+function flushTextCommit(shot, field, ta) {
+  const key = shot.id + '|' + field;
+  const prev = pendingText.get(key);
+  if (prev) {
+    clearTimeout(prev.timer);
+    pendingText.delete(key);
+  }
+  commitText(shot, field, ta);
+}
+
+function commitText(shot, field, ta) {
+  const val = ta ? ta.value : (shot[field] || '');
+  if (ta && ta._pushed === val) return; // 与上次提交一致，无需重复推送 / 记历史
+  editShot(shot, field, val);
+  if (ta) ta._pushed = val;
+}
+
+function flushAllTextCommits() {
+  pendingText.forEach((p) => commitText(p.shot, p.field, p.ta));
+  pendingText.clear();
+}
+
 function autoGrow(ta) {
   ta.style.height = 'auto';
-  const h = Math.min(320, Math.max(38, ta.scrollHeight));
+  // 手机端：口播 / 文案 / 镜头内容需完整展示，高度随内容自适应，不做 320px 截断
+  const max = isMobileView() ? 20000 : 320;
+  const h = Math.min(max, Math.max(38, ta.scrollHeight));
   ta.style.height = h + 'px';
-  ta.style.overflowY = ta.scrollHeight > 320 ? 'auto' : 'hidden';
+  ta.style.overflowY = ta.scrollHeight > max ? 'auto' : 'hidden';
 }
 
 function fitNoInput(input) {
@@ -3912,6 +4198,9 @@ function seekThumb(video, t) {
 document.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
 
+  // 提词器打开时屏蔽编辑器全局快捷键（空格播放、S 打点等），交给提词器自己处理
+  if (typeof prompter !== 'undefined' && prompter && prompter.open) return;
+
   if (!overlay.classList.contains('hidden')) {
     if (e.code === 'Space') {
       e.preventDefault();
@@ -4480,6 +4769,12 @@ function bindGlobal() {
     if (e.target.closest('.video-cell, .clip-drop, .segment')) return;
     if (hasFileDrag(e)) e.preventDefault();
   });
+
+  /* 关页 / 切后台时把还在停顿计时中的文案改动立即提交，避免丢失最后一段输入 */
+  window.addEventListener('pagehide', flushAllTextCommits);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushAllTextCommits();
+  });
 }
 
 /* ============ 清理未引用的视频 ============ */
@@ -4698,6 +4993,330 @@ function hideToast() {
 
 function toast(msg, ms = 2200) {
   showToast(msg, ms);
+}
+
+/* ============ 提词器：把当前脚本口播变成黑屏白字提词，支持字号 / 速度 / 语音跟读 ============ */
+const PROMPTER_LS = 'tp_settings_v1';
+const prompterEl = $('#prompter');
+const tpScreen = $('#tpScreen');
+const tpContent = $('#tpContent');
+const tpCursor = $('#tpCursor');
+const tpControls = $('#tpControls');
+const tpExitBtn = $('#tpExit');
+const tpPlayBtn = $('#tpPlay');
+const tpRestartBtn = $('#tpRestart');
+const tpFontInput = $('#tpFont');
+const tpSpeedInput = $('#tpSpeed');
+const tpFollowBtn = $('#tpFollow');
+
+const prompter = {
+  open: false, playing: false, follow: false, recogWant: false,
+  speed: 50, font: 34,
+  lines: [], fullNorm: '', matchP: 0, readingPad: 0,
+  raf: 0, lastTs: 0, hideTimer: 0, recog: null,
+};
+
+try {
+  const saved = JSON.parse(localStorage.getItem(PROMPTER_LS) || '{}');
+  if (Number.isFinite(saved.font)) prompter.font = Math.min(84, Math.max(20, saved.font));
+  if (Number.isFinite(saved.speed)) prompter.speed = Math.min(180, Math.max(0, saved.speed));
+} catch (_) {}
+
+function saveTpSettings() {
+  try { localStorage.setItem(PROMPTER_LS, JSON.stringify({ font: prompter.font, speed: prompter.speed })); } catch (_) {}
+}
+
+function tpNormalize(s) {
+  const str = s || '';
+  try { return str.replace(/[^\p{L}\p{N}]/gu, ''); }
+  catch (_) { return str.replace(/[\s。，、！？；：,.!?;:、"'“”‘’（）()【】\[\]《》〈〉…—\-·「」]/g, ''); }
+}
+
+function openPrompter() {
+  if (!state.doc || !Array.isArray(state.doc.shots)) { toast('还没有打开脚本'); return; }
+  flushAllTextCommits();
+  const items = [];
+  state.doc.shots.forEach((s) => {
+    const raw = s.narration || '';
+    if (!raw.trim()) return;
+    items.push({ no: s.no, text: raw.replace(/\s+$/, '') });
+  });
+  if (!items.length) { toast('当前脚本还没有口播内容'); return; }
+
+  tpContent.textContent = '';
+  prompter.lines = [];
+  let norm = '';
+  let pos = 0;
+  items.forEach((it) => {
+    const line = el('div', 'tp-line');
+    if (it.no != null && String(it.no).trim() !== '') line.appendChild(el('span', 'tp-no', String(it.no)));
+    line.appendChild(document.createTextNode(it.text));
+    tpContent.appendChild(line);
+    const ln = tpNormalize(it.text);
+    prompter.lines.push({ text: it.text, el: line, normStart: pos, normEnd: pos + ln.length });
+    pos += ln.length;
+    norm += ln;
+  });
+  prompter.fullNorm = norm;
+  prompter.matchP = 0;
+  prompter.open = true;
+  prompter.playing = false;
+  prompter.follow = false;
+  stopFollow();
+
+  prompterEl.classList.remove('hidden');
+  tpFontInput.value = prompter.font;
+  tpSpeedInput.value = prompter.speed;
+  applyTpFont();
+  updatePlayBtn();
+  updateFollowBtn();
+  layoutTpPad();
+  tpScreen.scrollTop = 0;
+  requestAnimationFrame(() => { layoutTpPad(); tpScreen.scrollTop = 0; updateActiveLine(); });
+  startTpLoop();
+  tryEnterLandscape();
+  showTpControls(true);
+}
+
+function closePrompter() {
+  if (!prompter.open) return;
+  prompter.open = false;
+  prompter.playing = false;
+  stopFollow();
+  if (prompter.raf) { cancelAnimationFrame(prompter.raf); prompter.raf = 0; }
+  clearTimeout(prompter.hideTimer);
+  prompterEl.classList.add('hidden');
+  tryExitLandscape();
+}
+
+function applyTpFont() { tpContent.style.fontSize = prompter.font + 'px'; }
+
+function layoutTpPad() {
+  if (!prompter.open) return;
+  const h = tpScreen.clientHeight || window.innerHeight;
+  const pad = Math.round(h * 0.4);
+  prompter.readingPad = pad;
+  tpContent.style.paddingTop = pad + 'px';
+  tpContent.style.paddingBottom = Math.round(h * 0.6) + 'px';
+  tpCursor.style.top = pad + 'px';
+}
+
+function updateActiveLine() {
+  if (!prompter.open || !prompter.lines.length) return;
+  const top = tpScreen.scrollTop + prompter.readingPad;
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < prompter.lines.length; i++) {
+    const d = Math.abs(prompter.lines[i].el.offsetTop - top);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  prompter.lines.forEach((l, i) => l.el.classList.toggle('active', i === best));
+}
+
+function scrollToLine(i) {
+  const l = prompter.lines[i];
+  if (!l) return;
+  tpScreen.scrollTo({ top: Math.max(0, l.el.offsetTop - prompter.readingPad), behavior: 'smooth' });
+}
+
+function lineIndexAtNorm(p) {
+  for (let i = 0; i < prompter.lines.length; i++) if (p < prompter.lines[i].normEnd) return i;
+  return prompter.lines.length - 1;
+}
+
+function startTpLoop() {
+  if (prompter.raf) cancelAnimationFrame(prompter.raf);
+  prompter.lastTs = 0;
+  const tick = (ts) => {
+    if (!prompter.open) { prompter.raf = 0; return; }
+    const dt = prompter.lastTs ? Math.min(100, ts - prompter.lastTs) : 0;
+    prompter.lastTs = ts;
+    if (prompter.playing && !prompter.follow && prompter.speed > 0) {
+      const max = tpScreen.scrollHeight - tpScreen.clientHeight;
+      tpScreen.scrollTop += (prompter.speed * dt) / 1000;
+      if (tpScreen.scrollTop >= max - 1) {
+        tpScreen.scrollTop = max;
+        prompter.playing = false;
+        updatePlayBtn();
+      }
+    }
+    updateActiveLine();
+    prompter.raf = requestAnimationFrame(tick);
+  };
+  prompter.raf = requestAnimationFrame(tick);
+}
+
+function updatePlayBtn() {
+  if (tpPlayBtn) {
+    tpPlayBtn.textContent = prompter.playing ? '暂停' : '播放';
+    tpPlayBtn.classList.toggle('tp-on', prompter.playing);
+  }
+}
+
+function togglePlay() {
+  if (prompter.follow) setFollow(false);
+  prompter.playing = !prompter.playing;
+  prompter.lastTs = 0;
+  updatePlayBtn();
+}
+
+function restartPrompter() {
+  prompter.matchP = 0;
+  prompter.lastTs = 0;
+  tpScreen.scrollTo({ top: 0, behavior: 'smooth' });
+  updateActiveLine();
+}
+
+/* ---- 语音跟读 ---- */
+function speechSupported() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
+
+function setFollow(on) {
+  const want = !!on;
+  if (want && !speechSupported()) {
+    toast('该浏览器不支持语音识别，请用 Chrome / Edge，或改用自动滚动');
+    return;
+  }
+  prompter.follow = want;
+  updateFollowBtn();
+  if (want) {
+    if (prompter.playing) { prompter.playing = false; updatePlayBtn(); }
+    prompter.recogWant = true;
+    startFollow();
+  } else {
+    stopFollow();
+  }
+}
+
+function updateFollowBtn() {
+  if (!tpFollowBtn) return;
+  const ok = speechSupported();
+  tpFollowBtn.textContent = prompter.follow ? '跟读·开' : (ok ? '跟读·关' : '跟读·不支持');
+  tpFollowBtn.classList.toggle('tp-on', prompter.follow);
+  tpFollowBtn.disabled = !ok;
+}
+
+function startFollow() {
+  if (prompter.recog) return;
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) return;
+  const rec = new Rec();
+  rec.lang = 'zh-CN';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = (ev) => {
+    const r = ev.results[ev.results.length - 1];
+    if (r) tpHeard(r.transcript);
+  };
+  rec.onend = () => {
+    if (prompter.recogWant && prompter.recog === rec) {
+      try { rec.start(); } catch (_) {}
+    }
+  };
+  rec.onerror = (e) => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      toast('没有麦克风权限，无法跟读');
+      setFollow(false);
+    }
+  };
+  prompter.recog = rec;
+  try { rec.start(); } catch (_) {}
+}
+
+function stopFollow() {
+  prompter.recogWant = false;
+  const r = prompter.recog;
+  prompter.recog = null;
+  if (r) {
+    r.onresult = null; r.onend = null; r.onerror = null;
+    try { r.stop(); } catch (_) {}
+  }
+}
+
+// 把听到的话对齐到口播稿并跟随滚动：在当前进度附近带回溯地匹配，匹配到就前进
+function tpHeard(utter) {
+  if (!prompter.open || !prompter.follow) return;
+  const hn = tpNormalize(utter);
+  if (hn.length < 2) return;
+  const p = prompter.matchP;
+  const back = Math.max(0, p - 8);
+  const win = prompter.fullNorm.slice(back, p + hn.length + 100);
+  if (!win) return;
+  let idx = win.indexOf(hn);
+  let used = hn.length;
+  if (idx < 0) {
+    let found = -1;
+    for (let L = hn.length - 1; L >= 3; L--) {
+      const j = win.indexOf(hn.slice(0, L));
+      if (j >= 0) { found = j; used = L; break; }
+    }
+    if (found < 0) return;
+    idx = found;
+  }
+  const nextP = Math.max(p, back + idx + used);
+  if (nextP === p) return;
+  prompter.matchP = nextP;
+  scrollToLine(lineIndexAtNorm(nextP - 1));
+  if (nextP >= prompter.fullNorm.length) { prompter.playing = false; updatePlayBtn(); }
+}
+
+/* ---- 控件常驻 / 全屏横屏 ---- */
+function showTpControls() {
+  if (tpControls) tpControls.classList.remove('tp-hide');
+}
+
+function tryEnterLandscape() {
+  const root = document.documentElement;
+  const req = root.requestFullscreen || root.webkitRequestFullscreen || root.webkitRequestFullScreen;
+  if (req) {
+    Promise.resolve(req.call(root)).then(() => {
+      const so = screen.orientation;
+      if (so && so.lock) so.lock('landscape').catch(() => {});
+    }).catch(() => {});
+  }
+}
+
+function tryExitLandscape() {
+  const so = screen.orientation;
+  if (so && so.unlock) { try { so.unlock(); } catch (_) {} }
+  if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+}
+
+function bindPrompter() {
+  const openBtn = $('#prompterBtn');
+  if (openBtn) openBtn.addEventListener('click', openPrompter);
+  const mP = $('#mPrompter');
+  if (mP) mP.addEventListener('click', () => { openMobileMenu(false); openPrompter(); });
+  if (tpExitBtn) tpExitBtn.addEventListener('click', closePrompter);
+  if (tpPlayBtn) tpPlayBtn.addEventListener('click', togglePlay);
+  if (tpRestartBtn) tpRestartBtn.addEventListener('click', restartPrompter);
+  if (tpFollowBtn) tpFollowBtn.addEventListener('click', () => setFollow(!prompter.follow));
+  if (tpFontInput) tpFontInput.addEventListener('input', () => {
+    prompter.font = Number(tpFontInput.value) || 34;
+    applyTpFont();
+    saveTpSettings();
+    requestAnimationFrame(updateActiveLine);
+  });
+  if (tpSpeedInput) tpSpeedInput.addEventListener('input', () => {
+    prompter.speed = Number(tpSpeedInput.value) || 0;
+    saveTpSettings();
+  });
+  if (tpScreen) {
+    const manual = () => { if (prompter.playing) { prompter.playing = false; updatePlayBtn(); } };
+    tpScreen.addEventListener('touchmove', manual, { passive: true });
+    tpScreen.addEventListener('wheel', manual, { passive: true });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (prompter.open && e.key === 'Escape') { e.stopPropagation(); closePrompter(); }
+  });
+  // 滑动 / 系统手势退出全屏后，重算朗读线并确保控件可见、可点
+  document.addEventListener('fullscreenchange', () => {
+    if (!prompter.open) return;
+    showTpControls();
+    requestAnimationFrame(() => { layoutTpPad(); updateActiveLine(); });
+  });
+  window.addEventListener('resize', () => { if (prompter.open) { layoutTpPad(); updateActiveLine(); } });
+  window.addEventListener('orientationchange', () => {
+    if (prompter.open) setTimeout(() => { layoutTpPad(); updateActiveLine(); }, 220);
+  });
 }
 
 /* 放在文件末尾启动，确保所有常量都已初始化 */

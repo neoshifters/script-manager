@@ -163,6 +163,7 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/product", a.handleCreateProduct)
 	mux.HandleFunc("POST /api/script", a.handleCreateScript)
 	mux.HandleFunc("POST /api/script/rename", a.handleRenameScript)
+	mux.HandleFunc("POST /api/script/date", a.handleSetScriptDate)
 	mux.HandleFunc("POST /api/script/delete", a.handleDeleteScript)
 	mux.HandleFunc("POST /api/product/delete", a.handleDeleteProduct)
 	mux.HandleFunc("GET /api/delete/precheck", a.handleDeletePrecheck)

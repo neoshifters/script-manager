@@ -129,6 +129,7 @@
       <button class="theme-btn mobile-theme" data-mobile-theme="custom" type="button">🎨 自定义</button>
     </div>
     <div class="mobile-menu-label">操作</div>
+    <button class="mobile-menu-item" id="mPrompter" type="button">提词器（念口播用）</button>
     <button class="mobile-menu-item" id="mExport" type="button">导出草稿到剪映</button>
     <button class="mobile-menu-item" id="mOrphans" type="button">清理未引用视频</button>
     <button class="mobile-menu-item" id="mDelProduct" type="button">删除当前产品</button>
@@ -177,6 +178,7 @@
           <button id="historyBtn" class="ghost-btn" type="button" title="查看谁在什么时候改了什么，并回滚到某个时间点">历史</button>
           <button id="renumberBtn" class="ghost-btn" type="button" title="按当前表格行顺序把镜头序号重排为 1..N">重排序号</button>
           <button id="exportBtn" class="ghost-btn" type="button" title="导出草稿到剪映，或下载 CSV / 时间码文案">导出</button>
+          <button id="prompterBtn" class="ghost-btn" type="button" title="把当前脚本的口播变成提词器：黑屏白字，可调字号 / 速度，支持跟读">提词器</button>
           <span class="head-tip">空格 播放 · S 打点 · A/D 逐帧 · F 剪辑面板 · Esc 退出预览</span>
         </div>
       </div>
@@ -396,6 +398,23 @@
       <button id="historyClose" class="mini-btn" type="button">关闭</button>
     </div>
     <div id="historyList" class="history-list"></div>
+  </div>
+</div>
+
+<div id="prompter" class="prompter hidden" role="dialog" aria-modal="true" aria-label="提词器">
+  <div class="tp-screen" id="tpScreen">
+    <div class="tp-content" id="tpContent"></div>
+    <div class="tp-cursor" id="tpCursor"></div>
+    <div class="tp-rotate" id="tpRotate">请横屏使用，效果更好</div>
+  </div>
+  <div class="tp-controls" id="tpControls">
+    <button id="tpExit" class="tp-btn" type="button">退出</button>
+    <button id="tpPlay" class="tp-btn tp-play" type="button">播放</button>
+    <button id="tpRestart" class="tp-btn" type="button">从头</button>
+    <label class="tp-slider"><span>字号</span><input id="tpFont" type="range" min="20" max="84" step="2" value="34"></label>
+    <label class="tp-slider"><span>速度</span><input id="tpSpeed" type="range" min="0" max="180" step="5" value="50"></label>
+    <button id="tpFollow" class="tp-btn tp-follow" type="button" title="开启后边念边自动跟随（需麦克风权限）">跟读·关</button>
+    <span class="tp-tip">自动滚动与跟读二选一 · 上下滑动可手动微调</span>
   </div>
 </div>
 

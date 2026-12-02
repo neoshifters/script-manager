@@ -2,7 +2,7 @@
 # 构建: docker build -t script-manager:2.0 .
 # 运行: docker run -d --name script-manager --restart always -p 8686:8686 -v /你的路径/脚本管理:/data script-manager:2.0
 
-FROM golang:1.23-alpine AS build
+FROM docker.m.daocloud.io/library/golang:1.23-alpine AS build
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod ./
@@ -11,10 +11,10 @@ COPY *.go ./
 COPY web ./web
 RUN go build -trimpath -ldflags="-s -w" -o /out/script-manager .
 
-FROM alpine:3.20
-# ffmpeg / ffprobe 固定装进镜像（/usr/bin/ffmpeg、/usr/bin/ffprobe），不再依赖构建参数。
-# 构建时顺手打印一次版本：如果 apk 没装上，这里会直接让构建失败，而不是等到界面上才发现找不到。
-RUN apk add --no-cache ca-certificates tzdata ffmpeg \
+FROM docker.m.daocloud.io/library/alpine:3.20
+# 切换到阿里云 apk 源（国内更稳），再安装 ca / tzdata / ffmpeg。
+RUN sed -i 's#https\?://dl-cdn.alpinelinux.org#https://mirrors.aliyun.com#g' /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata ffmpeg \
     && ffmpeg -version | head -n 1 \
     && ffprobe -version | head -n 1
 WORKDIR /app
