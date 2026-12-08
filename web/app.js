@@ -2790,6 +2790,100 @@ function renumberShots() {
   toast(`已按当前顺序重排为 1–${shots.length}`);
 }
 
+/* 拖拽手柄：点住序号左侧的六点上下拖动，实时预览行位置，落子时写回 CRDT order 寄存器换序，
+   并把显示序号重排为 1..N，避免出现 1、3、2 这类跳号。 */
+function makeRowGhost(row) {
+  const no = row.querySelector('.no-input');
+  const content = row.querySelector('[data-field="content"]');
+  const label = '镜头 ' + (no ? no.value : '') + (content && content.value ? '：' + content.value : '');
+  return el('div', 'drag-ghost row-ghost', label);
+}
+
+function reorderRowByDrag(nextIds) {
+  if (!state.doc || !state.regs) return;
+  const byId = new Map(state.doc.shots.map((s) => [s.id, s]));
+  const ordered = nextIds.map((id) => byId.get(id)).filter(Boolean);
+  if (!ordered.length || ordered.length !== state.doc.shots.length) { renderTable(); return; }
+  if (ordered.every((s, i) => s.id === state.doc.shots[i].id)) return; // 顺序没变
+  const regs = {};
+  let v = Date.now();
+  ordered.forEach((shot, i) => {
+    const ordKey = Collab.shotKey(shot.id, 'order');
+    regs[ordKey] = Collab.setReg(state.regs, ordKey, v + (i + 1), me.site);
+    const noKey = Collab.shotKey(shot.id, 'no');
+    regs[noKey] = Collab.setReg(state.regs, noKey, String(i + 1), me.site);
+  });
+  pushRegs(regs);
+  state.doc = normalizeDoc(Collab.project(state.regs, state.product, state.script), state.product, state.script);
+  renderEditor();
+  renderTable();
+}
+
+function attachRowDrag(row, grip) {
+  grip.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!state.doc || state.doc.shots.length < 2) return;
+    if (row.classList.contains('renaming')) return;
+    const pid = e.pointerId;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let started = false, ghost = null, moved = false, lastX = sx, lastY = sy;
+
+    function start() {
+      started = true;
+      try { grip.setPointerCapture(pid); } catch (err) {}
+      document.body.classList.add('row-reordering');
+      row.classList.add('row-dragging');
+      ghost = makeRowGhost(row);
+      document.body.appendChild(ghost);
+      moveGhost(lastX, lastY);
+    }
+    function moveGhost(x, y) {
+      if (ghost) { ghost.style.left = (x + 12) + 'px'; ghost.style.top = (y + 14) + 'px'; }
+    }
+    function cleanup() {
+      grip.removeEventListener('pointermove', onMove);
+      grip.removeEventListener('pointerup', onUp);
+      grip.removeEventListener('pointercancel', onCancel);
+      document.body.classList.remove('row-reordering');
+      row.classList.remove('row-dragging');
+      if (ghost) { ghost.remove(); ghost = null; }
+    }
+    function onMove(ev) {
+      if (ev.pointerId !== pid) return;
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!started && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 4) start();
+      if (!started) return;
+      ev.preventDefault();
+      moveGhost(lastX, lastY);
+      const under = document.elementFromPoint(lastX, lastY);
+      const target = under && under.closest ? under.closest('.row') : null;
+      if (target && target !== row && rowsEl.contains(target)) {
+        const rect = target.getBoundingClientRect();
+        const before = (lastY - rect.top) < rect.height / 2;
+        const ref = before ? target : target.nextSibling;
+        if (ref !== row) rowsEl.insertBefore(row, ref);
+        moved = true;
+      }
+    }
+    function onUp(ev) {
+      if (ev.pointerId !== pid) return;
+      const nextIds = Array.from(rowsEl.children).map((n) => n.dataset.id).filter(Boolean);
+      cleanup();
+      if (started) {
+        suppressRowClick = true;
+        setTimeout(() => { suppressRowClick = false; }, 0);
+        if (moved) reorderRowByDrag(nextIds); else renderTable();
+      }
+    }
+    function onCancel() { cleanup(); renderTable(); }
+
+    grip.addEventListener('pointermove', onMove, { passive: false });
+    grip.addEventListener('pointerup', onUp);
+    grip.addEventListener('pointercancel', onCancel);
+  });
+}
+
 function renderTable() {
   rowsEl.innerHTML = '';
   if (!state.doc) {
@@ -2916,6 +3010,9 @@ function buildRow(shot) {
 
   const noCell = el('div', 'cell no-wrap');
   noCell.dataset.key = Collab.shotKey(shot.id, 'no');
+  const grip = el('span', 'row-grip');
+  grip.title = '点住上下拖动，调整这一行的顺序';
+  grip.setAttribute('aria-label', '拖动调整顺序');
   const del = el('button', 'shot-del', '×');
   del.type = 'button';
   del.title = '删除这一镜头';
@@ -2929,9 +3026,11 @@ function buildRow(shot) {
   noInput.addEventListener('input', () => {
     editShot(shot, 'no', noInput.value);
   });
+  noCell.appendChild(grip);
   noCell.appendChild(del);
   noCell.appendChild(noInput);
 
+  attachRowDrag(row, grip);
   row.appendChild(noCell);
   row.appendChild(buildTextCell(shot, 'content', '画面里发生什么'));
   row.appendChild(buildTextCell(shot, 'narration', '口播逐字稿', 'narration'));

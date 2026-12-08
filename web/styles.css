@@ -871,6 +871,35 @@ body.col-resizing * { cursor: col-resize !important; }
 .no-input:hover { border-color: var(--line); }
 .no-input:focus { border-color: var(--accent); background: var(--bg); color: var(--text); }
 
+/* 镜头行拖拽排序手柄：序号左侧的六点 */
+.row-grip {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 24px;
+  align-self: center;
+  cursor: grab;
+  touch-action: none;
+  opacity: .4;
+  color: var(--faint-2);
+  background-image:
+    radial-gradient(currentColor 1.3px, transparent 1.4px),
+    radial-gradient(currentColor 1.3px, transparent 1.4px),
+    radial-gradient(currentColor 1.3px, transparent 1.4px),
+    radial-gradient(currentColor 1.3px, transparent 1.4px),
+    radial-gradient(currentColor 1.3px, transparent 1.4px),
+    radial-gradient(currentColor 1.3px, transparent 1.4px);
+  background-position: 3px 4px, 11px 4px, 3px 11px, 11px 11px, 3px 18px, 11px 18px;
+  background-size: 3px 3px;
+  background-repeat: no-repeat;
+  transition: opacity .12s;
+}
+.row:hover .row-grip { opacity: .7; }
+.row-grip:hover { opacity: 1; }
+.row.row-dragging { opacity: .35; }
+body.row-reordering { cursor: grabbing; user-select: none; }
+body.row-reordering .row-grip { cursor: grabbing; }
+.row-ghost { border-left: 3px solid var(--accent); }
+
 .cell-input {
   width: 100%;
   min-height: 38px;
