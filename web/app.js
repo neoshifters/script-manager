@@ -2819,11 +2819,22 @@ function reorderRowByDrag(nextIds) {
   renderTable();
 }
 
+var rowDragBusy = false;
+
+function removeStaleRowGhosts() {
+  $$('.row-ghost').forEach((g) => g.remove());
+  document.body.classList.remove('row-reordering');
+  $$('.row.row-dragging').forEach((r) => r.classList.remove('row-dragging'));
+}
+
 function attachRowDrag(row, grip) {
   grip.addEventListener('pointerdown', function (e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (!state.doc || state.doc.shots.length < 2) return;
     if (row.classList.contains('renaming')) return;
+    if (rowDragBusy) return;
+    rowDragBusy = true;
+    removeStaleRowGhosts();
     const pid = e.pointerId;
     const sx = e.clientX;
     const sy = e.clientY;
@@ -2831,7 +2842,6 @@ function attachRowDrag(row, grip) {
 
     function start() {
       started = true;
-      try { grip.setPointerCapture(pid); } catch (err) {}
       document.body.classList.add('row-reordering');
       row.classList.add('row-dragging');
       ghost = makeRowGhost(row);
@@ -2842,12 +2852,14 @@ function attachRowDrag(row, grip) {
       if (ghost) { ghost.style.left = (x + 12) + 'px'; ghost.style.top = (y + 14) + 'px'; }
     }
     function cleanup() {
-      grip.removeEventListener('pointermove', onMove);
-      grip.removeEventListener('pointerup', onUp);
-      grip.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
       document.body.classList.remove('row-reordering');
       row.classList.remove('row-dragging');
       if (ghost) { ghost.remove(); ghost = null; }
+      rowDragBusy = false;
     }
     function onMove(ev) {
       if (ev.pointerId !== pid) return;
@@ -2869,22 +2881,29 @@ function attachRowDrag(row, grip) {
     function onUp(ev) {
       if (ev.pointerId !== pid) return;
       const nextIds = Array.from(rowsEl.children).map((n) => n.dataset.id).filter(Boolean);
+      const wasStarted = started, wasMoved = moved;
       cleanup();
-      if (started) {
+      if (wasStarted) {
         suppressRowClick = true;
         setTimeout(() => { suppressRowClick = false; }, 0);
-        if (moved) reorderRowByDrag(nextIds); else renderTable();
+        if (wasMoved) reorderRowByDrag(nextIds); else renderTable();
       }
     }
-    function onCancel() { cleanup(); renderTable(); }
+    function onCancel() {
+      const wasStarted = started;
+      cleanup();
+      if (wasStarted) renderTable();
+    }
 
-    grip.addEventListener('pointermove', onMove, { passive: false });
-    grip.addEventListener('pointerup', onUp);
-    grip.addEventListener('pointercancel', onCancel);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
   });
 }
 
 function renderTable() {
+  if (!rowDragBusy) removeStaleRowGhosts();
   rowsEl.innerHTML = '';
   if (!state.doc) {
     emptyState.innerHTML = '';
