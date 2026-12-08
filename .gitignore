@@ -26,3 +26,9 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# 测试脚手架（work/）的依赖与运行产物
+work/node_modules/
+work/screens/
+work/e2e-data/
+work/e2e-tmp/
