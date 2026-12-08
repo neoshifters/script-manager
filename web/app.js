@@ -1899,7 +1899,7 @@ function renderProductSelect() {
 const listUi = {
   q: '',
   scope: '',
-  usage: 'all',
+  usage: 'unused',
   hits: [],
   hitsTruncated: false,
   searching: false,
