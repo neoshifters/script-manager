@@ -1207,12 +1207,14 @@ function bindLayout() {
   });
   scriptFilter.addEventListener('change', () => {
     listUi.scope = scriptFilter.value;
+    saveLastCtx({ scope: listUi.scope });
     renderScriptList();
     scheduleContentSearch();
   });
   usageTabs.forEach((btn) => {
     btn.addEventListener('click', () => {
       listUi.usage = btn.dataset.usage || 'all';
+      saveLastCtx({ usage: listUi.usage });
       usageTabs.forEach((b) => b.classList.toggle('active', b === btn));
       renderScriptList();
     });
@@ -1239,8 +1241,11 @@ async function init() {
   bindPanel();
   bindSettings();
   bindCollab();
+  bindRestore();
+  applyLastCtx();
   try {
-    await refreshAll();
+    await refreshAll(state.restoreProduct || undefined, state.restoreScript || undefined);
+    restoreScroll();
   } catch (err) {
     setSaveStatus('服务连接失败', 'err');
     toast('连接服务失败：' + err.message);
@@ -1387,6 +1392,7 @@ async function selectScriptOf(product, name) {
 
 async function loadDocFor(product, script) {
   const seq = ++loadSeq;
+  saveLastCtx({ product, script });
   pendingClipReplace = null;
   stopSession();
   setSaveStatus('加载中…', '');
@@ -1909,6 +1915,58 @@ const listUi = {
   closed: false,        // Esc 收起结果面板
 };
 let searchTimer = 0;
+
+/* ---- 恢复上次现场：产品/脚本、筛选条件、滚动位置 ---- */
+const LAST_CTX_KEY = 'sm.lastCtx';
+let ctxSaveTimer = 0;
+
+function readLastCtx() {
+  try {
+    const o = JSON.parse(localStorage.getItem(LAST_CTX_KEY) || 'null');
+    return (o && typeof o === 'object') ? o : {};
+  } catch (e) { return {}; }
+}
+
+function saveLastCtx(patch) {
+  const ctx = Object.assign(readLastCtx(), patch || {});
+  try { localStorage.setItem(LAST_CTX_KEY, JSON.stringify(ctx)); } catch (e) {}
+}
+
+function saveScrollCtx() {
+  clearTimeout(ctxSaveTimer);
+  ctxSaveTimer = setTimeout(() => {
+    const table = $('.table-scroll');
+    saveLastCtx({ listScroll: scriptList ? scriptList.scrollTop : 0, tableScroll: table ? table.scrollTop : 0 });
+  }, 200);
+}
+
+function applyLastCtx() {
+  const ctx = readLastCtx();
+  if (ctx.usage === 'all' || ctx.usage === 'used' || ctx.usage === 'unused') {
+    listUi.usage = ctx.usage;
+    usageTabs.forEach((b) => b.classList.toggle('active', b.dataset.usage === listUi.usage));
+  }
+  if (typeof ctx.scope === 'string') listUi.scope = ctx.scope;
+  state.restoreProduct = typeof ctx.product === 'string' ? ctx.product : '';
+  state.restoreScript = typeof ctx.script === 'string' ? ctx.script : '';
+}
+
+/* 首次加载完成后还原滚动位置；用 renderTable 的 rAF 之后再执行，避免被重建覆盖 */
+function restoreScroll() {
+  const ctx = readLastCtx();
+  requestAnimationFrame(() => setTimeout(() => {
+    if (scriptList && ctx.listScroll) scriptList.scrollTop = ctx.listScroll;
+    const table = $('.table-scroll');
+    if (table && ctx.tableScroll) table.scrollTop = ctx.tableScroll;
+  }, 60));
+}
+
+function bindRestore() {
+  if (scriptList) scriptList.addEventListener('scroll', saveScrollCtx, { passive: true });
+  const table = $('.table-scroll');
+  if (table) table.addEventListener('scroll', saveScrollCtx, { passive: true });
+  window.addEventListener('pagehide', saveScrollCtx);
+}
 
 function scriptKey(product, name) {
   return product + '/' + name;
